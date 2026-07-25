@@ -1,45 +1,42 @@
-import os
-import logging
 import asyncio
-import time
+import logging
+import os
 import sqlite3
-from datetime import datetime, timedelta
-from aiohttp import web
+from datetime import datetime
 from aiogram import Bot, Dispatcher, types, F
-from aiogram.filters import Command
-from aiogram.utils.keyboard import ReplyKeyboardBuilder, InlineKeyboardBuilder
+from aiogram.filters import CommandStart, Command
+from aiogram.utils.keyboard import InlineKeyboardBuilder, ReplyKeyboardBuilder
+from aiohttp import web
 
-TOKEN = os.getenv("BOT_TOKEN")
-ADMIN_ID = 8514966807  
-ADMIN_USERNAME = "@shoxruz_cy"
-BOT_USERNAME = "@UpShieldcyber_bot"
+# ================= CONFIG =================
+TOKEN = "7915570020:AAHwG0NpeB8fWc5Qv7_wQkU0g6P-6Vp58s8"  # O'zingizning bot tokeningiz
+ADMIN_ID = 5104712076  # O'zingizning Telegram ID raqamingiz
+BOT_USERNAME = "@UpShieldBot"
 
-logging.basicConfig(level=logging.INFO)
 bot = Bot(token=TOKEN)
 dp = Dispatcher()
 
-CARD_NUMBER = "9860606761428865"
-CARD_HOLDER = "MATKARIMOV SHOXRUZBEK"
-SECRET_PROMO = "mohim0910"
+logging.basicConfig(level=logging.INFO)
 
-# --- BAZA BILAN ISHLASH (SQLITE) ---
+# ================= DATABASE =================
 def init_db():
     conn = sqlite3.connect("upshield.db")
     cursor = conn.cursor()
+    
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS users (
             user_id INTEGER PRIMARY KEY,
             full_name TEXT,
             is_integer_prem INTEGER DEFAULT 0,
             prem_expire TEXT,
-            invited_count INTEGER DEFAULT 0,
+            referrals INTEGER DEFAULT 0,
             referred_by INTEGER,
             notifications INTEGER DEFAULT 1,
             selected_plan TEXT,
-            free_actions_left INTEGER DEFAULT 6
+            actions_left INTEGER DEFAULT 6
         )
     """)
-    # status: 0 - Kutilmoqda (Moderatsiya), 1 - Tasdiqlangan, 2 - Rad etilgan
+    
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS sites (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -48,6 +45,7 @@ def init_db():
             status INTEGER DEFAULT 0
         )
     """)
+    
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS user_bots (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -57,10 +55,24 @@ def init_db():
             status INTEGER DEFAULT 0
         )
     """)
+    
     conn.commit()
     conn.close()
 
 init_db()
+
+def db_add_user(user_id, full_name, referred_by=None):
+    conn = sqlite3.connect("upshield.db")
+    cursor = conn.cursor()
+    cursor.execute("SELECT user_id FROM users WHERE user_id = ?", (user_id,))
+    row = cursor.fetchone()
+    if not row:
+        cursor.execute("""
+            INSERT INTO users (user_id, full_name, referred_by, actions_left)
+            VALUES (?, ?, ?, 6)
+        """, (user_id, full_name, referred_by))
+        conn.commit()
+    conn.close()
 
 def db_get_user(user_id):
     conn = sqlite3.connect("upshield.db")
@@ -70,15 +82,6 @@ def db_get_user(user_id):
     conn.close()
     return row
 
-def db_add_user(user_id, full_name):
-    conn = sqlite3.connect("upshield.db")
-    cursor = conn.cursor()
-    cursor.execute("SELECT user_id FROM users WHERE user_id = ?", (user_id,))
-    if not cursor.fetchone():
-        cursor.execute("INSERT INTO users (user_id, full_name) VALUES (?, ?)", (user_id, full_name))
-        conn.commit()
-    conn.close()
-
 def db_update_user_field(user_id, field, value):
     conn = sqlite3.connect("upshield.db")
     cursor = conn.cursor()
@@ -87,30 +90,24 @@ def db_update_user_field(user_id, field, value):
     conn.close()
 
 def db_use_action(user_id):
-    user = db_get_user(user_id)
-    if user and user[2] == 1:  # Premium bo'lsa limit ketmaydi
+    conn = sqlite3.connect("upshield.db")
+    cursor = conn.cursor()
+    cursor.execute("SELECT is_integer_prem, actions_left FROM users WHERE user_id = ?", (user_id,))
+    row = cursor.fetchone()
+    if not row:
+        conn.close()
+        return False
+    is_prem, actions_left = row
+    if is_prem == 1:
+        conn.close()
         return True
-    left = user[8] if user and user[8] is not None else 6
-    if left > 0:
-        db_update_user_field(user_id, "free_actions_left", left - 1)
+    if actions_left > 0:
+        cursor.execute("UPDATE users SET actions_left = actions_left - 1 WHERE user_id = ?", (user_id,))
+        conn.commit()
+        conn.close()
         return True
+    conn.close()
     return False
-
-def db_get_all_users():
-    conn = sqlite3.connect("upshield.db")
-    cursor = conn.cursor()
-    cursor.execute("SELECT user_id FROM users")
-    rows = cursor.fetchall()
-    conn.close()
-    return [r[0] for r in rows]
-
-def db_get_user_sites(user_id):
-    conn = sqlite3.connect("upshield.db")
-    cursor = conn.cursor()
-    cursor.execute("SELECT url, status FROM sites WHERE user_id = ?", (user_id,))
-    rows = cursor.fetchall()
-    conn.close()
-    return rows
 
 def db_add_site(user_id, url):
     conn = sqlite3.connect("upshield.db")
@@ -121,14 +118,13 @@ def db_add_site(user_id, url):
     conn.close()
     return site_id
 
-def db_update_site_status(site_id, status):
+def db_get_user_sites(user_id):
     conn = sqlite3.connect("upshield.db")
     cursor = conn.cursor()
-    cursor.execute("UPDATE sites SET status = ? WHERE id = ?", (status, site_id))
-    cursor.execute("SELECT user_id, url FROM sites WHERE id = ?", (site_id,))
-    row = cursor.fetchone()
+    cursor.execute("SELECT url, status FROM sites WHERE user_id = ?", (user_id,))
+    rows = cursor.fetchall()
     conn.close()
-    return row
+    return rows
 
 def db_remove_site_by_id(site_id):
     conn = sqlite3.connect("upshield.db")
@@ -136,6 +132,15 @@ def db_remove_site_by_id(site_id):
     cursor.execute("DELETE FROM sites WHERE id = ?", (site_id,))
     conn.commit()
     conn.close()
+
+def db_add_bot(user_id, token, name):
+    conn = sqlite3.connect("upshield.db")
+    cursor = conn.cursor()
+    cursor.execute("INSERT INTO user_bots (user_id, bot_token, bot_name, status) VALUES (?, ?, ?, 0)", (user_id, token, name))
+    b_id = cursor.lastrowid
+    conn.commit()
+    conn.close()
+    return b_id
 
 def db_get_user_bots(user_id):
     conn = sqlite3.connect("upshield.db")
@@ -145,350 +150,156 @@ def db_get_user_bots(user_id):
     conn.close()
     return rows
 
-def db_add_bot(user_id, token, name):
-    conn = sqlite3.connect("upshield.db")
-    cursor = conn.cursor()
-    cursor.execute("INSERT INTO user_bots (user_id, bot_token, bot_name, status) VALUES (?, ?, ?, 0)", (user_id, token, name))
-    bot_id = cursor.lastrowid
-    conn.commit()
-    conn.close()
-    return bot_id
-
-def db_update_bot_status(bot_id, status):
-    conn = sqlite3.connect("upshield.db")
-    cursor = conn.cursor()
-    cursor.execute("UPDATE user_bots SET status = ? WHERE id = ?", (status, bot_id))
-    cursor.execute("SELECT user_id, bot_token, bot_name FROM user_bots WHERE id = ?", (bot_id,))
-    row = cursor.fetchone()
-    conn.close()
-    return row
-
 def db_remove_bot_by_id(bot_id):
     conn = sqlite3.connect("upshield.db")
     cursor = conn.cursor()
     cursor.execute("DELETE FROM user_bots WHERE id = ?", (bot_id,))
     conn.commit()
     conn.close()
-# ---------------------------------------------
 
+# ================= KEYBOARDS =================
 def get_main_menu():
-    builder = ReplyKeyboardBuilder()
-    builder.button(text="🌐 Sayt Qo'shish & Monitoring")
-    builder.button(text="📊 Saytlarim & Statistika")
-    builder.button(text="🤖 Bot Qo'shish (24/7)")
-    builder.button(text="🛡 Xavfsizlik Markazi")
-    builder.button(text="🕵️‍♂️ OSINT Markazi")
-    builder.button(text="👥 Referrals (5 ta = Premium)")
-    builder.button(text="🔔 Xabarnomalar")
-    builder.button(text="💬 Admin bilan Aloqa")
-    builder.button(text="🌐 Web Panel (Mini App)")
-    builder.button(text="⚙️ Sozlamalar")
-    builder.button(text="💎 Premium")
-    builder.adjust(2, 2, 2, 2, 2, 2)
-    return builder.as_markup(resize_keyboard=True)
+    kb = ReplyKeyboardBuilder()
+    kb.button(text="📊 Saytlarim & Statistika")
+    kb.button(text="🛡 Xavfsizlik Markazi")
+    kb.button(text="🕵️‍♂️ OSINT Markazi")
+    kb.button(text="👥 Referrals (5 ta = Premium)")
+    kb.button(text="🔔 Xabarnomalar")
+    kb.button(text="🌐 Web Panel (Mini App)")
+    kb.button(text="💬 Admin bilan Aloqa")
+    kb.button(text="⚙️ Sozlamalar")
+    kb.button(text="💎 Premium")
+    kb.adjust(2, 2, 2, 2, 1)
+    return kb.as_markup(resize_keyboard=True)
 
 def get_security_menu():
     builder = InlineKeyboardBuilder()
-    builder.button(text="🏢 Biznes: Phishing & APK Tahlil", callback_data="sec_biznes")
-    builder.button(text="💻 Dasturchi: SSL, Whois & Portlar", callback_data="sec_dev")
-    builder.adjust(1)
+    builder.button(text="🌐 Sayt Monitoringi", callback_data="sec_check_site")
+    builder.button(text="🤖 Bot 24/7 Holati", callback_data="sec_check_bot")
+    builder.button(text="🔍 Phishing Qidirish", callback_data="sec_phishing")
+    builder.button(text="📦 APK Virus Tahlili", callback_data="sec_apk")
+    builder.button(text="🏢 Biznes Xavfsizlik", callback_data="sec_biznes")
+    builder.button(text="💻 Dasturchilar uchun", callback_data="sec_dev")
+    builder.adjust(2, 2, 2)
     return builder.as_markup()
 
-def get_osint_menu():
+def get_biznes_security_menu():
     builder = InlineKeyboardBuilder()
-    builder.button(text="👤 Telegram ID / Username qidirish", callback_data="osint_tg")
-    builder.button(text="🌐 IP / Domen Geolocation (Whois)", callback_data="osint_ip")
-    builder.button(text="📧 Email (Pochta) tekshiruvi", callback_data="osint_email")
+    builder.button(text="🔒 SSL Sertifikat Tahlili", callback_data="sec_ssl")
+    builder.button(text="🔙 Ortga", callback_data="sec_back")
     builder.adjust(1)
     return builder.as_markup()
 
 def get_dev_security_menu():
     builder = InlineKeyboardBuilder()
-    builder.button(text="🌐 Saytni chuqur tekshirish", callback_data="sec_check_site")
-    builder.button(text="🤖 Botni chuqur tekshirish", callback_data="sec_check_bot")
-    builder.button(text="🔍 Ochiq portlarni skanerlash (Prem)", callback_data="sec_ports")
-    builder.button(text="🔒 Real SSL va Domen muddati (Whois)", callback_data="sec_ssl")
-    builder.button(text="🔙 Orqaga", callback_data="sec_back")
+    builder.button(text="⚙️ Ochiq Portlar Tahlili", callback_data="sec_ports")
+    builder.button(text="🔙 Ortga", callback_data="sec_back")
     builder.adjust(1)
     return builder.as_markup()
 
-def get_biznes_security_menu():
+def get_osint_menu():
     builder = InlineKeyboardBuilder()
-    builder.button(text="🕵️‍♂️ Phishing (Firibgar) saytni tekshirish", callback_data="sec_phishing")
-    builder.button(text="📦 APK (Android Ilova) Virus Testi", callback_data="sec_apk")
-    builder.button(text="🔙 Orqaga", callback_data="sec_back")
+    builder.button(text="👤 Telegram OSINT", callback_data="osint_tg")
+    builder.button(text="🌐 IP / Domen OSINT", callback_data="osint_ip")
+    builder.button(text="📧 Email OSINT", callback_data="osint_email")
     builder.adjust(1)
     return builder.as_markup()
 
 def get_premium_menu():
     builder = InlineKeyboardBuilder()
-    builder.button(text="📅 Kunlik — 4,000 so'm", callback_data="prem_daily")
-    builder.button(text="📆 Haftalik — 12,000 so'm", callback_data="prem_weekly")
-    builder.button(text="🗓 Oylik — 21,000 so'm", callback_data="prem_monthly")
-    builder.button(text="🏆 Yillik — 99,999 so'm", callback_data="prem_yearly")
+    builder.button(text="💎 1 Oylik VIP - 15,000 so'm", callback_data="buy_prem_1")
+    builder.button(text="👑 Umrbod VIP - 45,000 so'm", callback_data="buy_prem_lifetime")
     builder.adjust(1)
     return builder.as_markup()
 
-@dp.message(Command("start"))
+# ================= HANDLERS =================
+@dp.message(CommandStart())
 async def cmd_start(message: types.Message):
-    user_id = message.from_user.id
-    user_name = message.from_user.first_name
-    
-    db_add_user(user_id, user_name)
-
-    args = message.text.split()
-    if len(args) > 1 and args[1].startswith("ref_"):
-        try:
-            referrer_id = int(args[1].replace("ref_", ""))
-            user_data = db_get_user(user_id)
-            if referrer_id != user_id and user_data and user_data[5] is None:
-                db_update_user_field(user_id, "referred_by", referrer_id)
-                ref_user = db_get_user(referrer_id)
-                if ref_user:
-                    new_count = ref_user[4] + 1
-                    db_update_user_field(referrer_id, "invited_count", new_count)
-                    if new_count >= 5 and ref_user[2] == 0:
-                        expire_date = (datetime.now() + timedelta(days=1)).strftime("%Y-%m-%d %H:%M:%S")
-                        db_update_user_field(referrer_id, "is_integer_prem", 1)
-                        db_update_user_field(referrer_id, "prem_expire", expire_date)
-                        await bot.send_message(referrer_id, "🎉 Tabriklaymiz! 5 ta do'stingizni taklif qildingiz va sizga 1 kunlik VIP Premium berildi! 🚀")
-        except Exception:
-            pass
-
-    user_data = db_get_user(user_id)
-    actions_left = user_data[8] if user_data and user_data[8] is not None else 6
-
-    welcome_text = (
-        f"Assalomu alaykum, {user_name}!\n\n"
-        f"🤖 Men — {BOT_USERNAME} xavfsizlik, monitoring va OSINT botiman.\n"
-        f"🎁 Sizda hozir **{actions_left} ta bepul urinish** mavjud.\n\n"
-        "Quyidagi menyudan kerakli bo'limni tanlang:"
-    )
-    await message.answer(welcome_text, reply_markup=get_main_menu())
-
-@dp.message(Command("sendall"))
-async def broadcast_command(message: types.Message):
-    if message.from_user.id != ADMIN_ID:
-        await message.answer("❌ Bu buyruq faqat admin uchun!")
-        return
-    
-    text_to_send = message.text.replace("/sendall", "").strip()
-    if not text_to_send:
-        await message.answer("⚠️ Yubormoqchi bo'lgan xabaringizni yozing. Masalan: `/sendall Salom barchaga!`")
-        return
-    
-    all_users = db_get_all_users()
-    success = 0
-    fail = 0
-    for uid in all_users:
-        try:
-            await bot.send_message(uid, f"📢 **Admin E'loni:**\n\n{text_to_send}")
-            success += 1
-            await asyncio.sleep(0.05)
-        except Exception:
-            fail += 1
-            
-    await message.answer(f"✅ Xabar tarqatildi!\n• Muvaffaqiyatli: {success}\n• Xatoliklar: {fail}")
-
-@dp.message(Command("promokod"))
-async def promo_command(message: types.Message):
-    user_id = message.from_user.id
-    args = message.text.split(maxsplit=1)
-    if len(args) < 2:
-        await message.answer("Iltimos, promokodni kiriting. Masalan: /promokod mohim0910")
-        return
-    
-    code = args[1].strip()
-    if code == SECRET_PROMO:
-        expire_date = (datetime.now() + timedelta(days=365)).strftime("%Y-%m-%d %H:%M:%S")
-        db_update_user_field(user_id, "is_integer_prem", 1)
-        db_update_user_field(user_id, "prem_expire", expire_date)
-        await message.answer("🎉 Tabriklaymiz! Promokod qabul qilindi. Sizga 1 yillik VIP Premium statusi berildi! 🚀")
-    else:
-        await message.answer("❌ Noto'g'ri promokod.")
-
-@dp.callback_query(F.data.startswith("prem_"))
-async def process_premium_choice(callback: types.CallbackQuery):
-    await callback.answer()
-    choice = callback.data.split("_")[1]
-    
-    if choice == "daily":
-        p_name, p_price, days = "Kunlik", "4,000 so'm", 1
-    elif choice == "weekly":
-        p_name, p_price, days = "Haftalik", "12,000 so'm", 7
-    elif choice == "monthly":
-        p_name, p_price, days = "Oylik", "21,000 so'm", 30
-    else:
-        p_name, p_price, days = "Yillik", "99,999 so'm", 365
-    
-    user_id = callback.from_user.id
-    db_update_user_field(user_id, "selected_plan", f"{p_name}:{days}")
-    
-    text = (
-        f"📦 Tanlangan tarif: {p_name} ({p_price})\n\n"
-        f"💳 Karta raqami: `{CARD_NUMBER}`\n"
-        f"👤 Karta egasi: {CARD_HOLDER}\n\n"
-        "💡 *Izoh:* Ilovadan (Payme, Click, Uzum) yoki bankomatdan to'lov qilib, chek (skrinshot) rasmini shu botga yuboring. Admin tasdiqlashi bilan avtomatik yoqiladi!"
-    )
-    await callback.message.answer(text, parse_mode="Markdown")
-
-@dp.message(F.photo)
-async def receive_payment_receipt(message: types.Message):
     user_id = message.from_user.id
     user_name = message.from_user.full_name
     
-    if user_id == ADMIN_ID:
-        await message.answer("Bu sizning rasmingiz (Admin).")
-        return
+    args = message.text.split()
+    ref_id = None
+    if len(args) > 1 and args[1].startswith("ref_"):
+        try:
+            potential_ref = int(args[1].replace("ref_", ""))
+            if potential_ref != user_id:
+                ref_id = potential_ref
+        except ValueError:
+            pass
 
-    photo_id = message.photo[-1].file_id
-    user_row = db_get_user(user_id)
-    plan_info = user_row[7] if user_row and user_row[7] else "Noma'lum:30"
-    p_name, days = plan_info.split(":")
+    db_add_user(user_id, user_name, ref_id)
     
-    builder = InlineKeyboardBuilder()
-    builder.button(text=f"✅ Tasdiqlash ({p_name})", callback_data=f"give_prem_{user_id}_{days}")
-    builder.button(text="❌ Rad etish", callback_data=f"reject_prem_{user_id}")
-    builder.adjust(2)
-
-    caption_text = f"🔔 Yangi to'lov cheki!\n\nFoydalanuvchi: {user_name}\nID: {user_id}\nTanlagan tarifi: {p_name} ({days} kun)"
-    await bot.send_photo(chat_id=ADMIN_ID, photo=photo_id, caption=caption_text, reply_markup=builder.as_markup())
-    await message.answer("✅ To'lov chekingiz adminga yuborildi! Tez orada tekshirib tasdiqlashadi.")
-
-@dp.callback_query(F.data.startswith("give_prem_"))
-async def admin_give_premium(callback: types.CallbackQuery):
-    parts = callback.data.split("_")
-    target_user_id = int(parts[2])
-    days = int(parts[3])
-    
-    expire_date = (datetime.now() + timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S")
-    db_update_user_field(target_user_id, "is_integer_prem", 1)
-    db_update_user_field(target_user_id, "prem_expire", expire_date)
-    
-    await callback.answer("Premium berildi!", show_alert=True)
-    await callback.message.edit_caption(caption=str(callback.message.caption) + f"\n\n✅ HOLAT: Tasdiqlandi ({days} kun)")
-    
-    try:
-        await bot.send_message(target_user_id, f"🎉 Tabriklaymiz! Admin to'lovingizni tasdiqladi va sizga {days} kunlik VIP Premium berildi! 🚀")
-    except Exception:
-        pass
-
-@dp.callback_query(F.data.startswith("reject_prem_"))
-async def admin_reject_premium(callback: types.CallbackQuery):
-    target_user_id = int(callback.data.split("_")[2])
-    await callback.answer("Rad etildi.", show_alert=True)
-    await callback.message.edit_caption(caption=str(callback.message.caption) + "\n\n❌ HOLAT: Rad etildi")
-    try:
-        await bot.send_message(target_user_id, "❌ Afsuski, yuborgan to'lovingiz rad etildi.")
-    except Exception:
-        pass
-
-# --- ADMIN MODERATSIYA: SAYT VA BOTLARNI TASDIQLASH ---
-@dp.callback_query(F.data.startswith("admin_site_"))
-async def admin_site_moderation(callback: types.CallbackQuery):
-    parts = callback.data.split("_")
-    action = parts[2] # accept yoki reject
-    site_id = int(parts[3])
-    
-    if action == "accept":
-        row = db_update_site_status(site_id, 1)
-        if row:
-            user_id, url = row
-            await callback.answer("Sayt tasdiqlandi va monitoringga qo'shildi!", show_alert=True)
-            await callback.message.edit_text(callback.message.text + "\n\n✅ HOLAT: Tasdiqlandi va faollashtirildi")
-            try:
-                await bot.send_message(user_id, f"✅ Siz qo'shgan sayt ({url}) admin tomonidan tasdiqlandi va monitoringga qo'shildi! 🟢")
-            except Exception:
-                pass
-    else:
-        row = db_update_site_status(site_id, 2)
-        if row:
-            user_id, url = row
-            db_remove_site_by_id(site_id)
-            await callback.answer("Sayt rad etildi va o'chirildi.", show_alert=True)
-            await callback.message.edit_text(callback.message.text + "\n\n❌ HOLAT: Rad etildi (Taqiqlangan)")
-            try:
-                await bot.send_message(user_id, f"❌ Siz qo'shgan sayt ({url}) talablarga javob bermagani uchun admin tomonidan rad etildi.")
-            except Exception:
-                pass
-
-@dp.callback_query(F.data.startswith("admin_bot_"))
-async def admin_bot_moderation(callback: types.CallbackQuery):
-    parts = callback.data.split("_")
-    action = parts[2] # accept yoki reject
-    bot_id = int(parts[3])
-    
-    if action == "accept":
-        row = db_update_bot_status(bot_id, 1)
-        if row:
-            user_id, b_token, b_name = row
-            asyncio.create_task(keep_bot_alive(b_token))
-            await callback.answer("Bot tasdiqlandi va 24/7 ishga tushdi!", show_alert=True)
-            await callback.message.edit_text(callback.message.text + "\n\n✅ HOLAT: Tasdiqlandi (24/7 ishlayapti)")
-            try:
-                await bot.send_message(user_id, f"✅ Siz ulagan bot ({b_name}) admin tomonidan tasdiqlandi va 24/7 rejimga o'tkazildi! 🟢")
-            except Exception:
-                pass
-    else:
-        row = db_update_bot_status(bot_id, 2)
-        if row:
-            user_id, b_token, b_name = row
-            db_remove_bot_by_id(bot_id)
-            await callback.answer("Bot rad etildi va o'chirildi.", show_alert=True)
-            await callback.message.edit_text(callback.message.text + "\n\n❌ HOLAT: Rad etildi (Xavfli/Taqiqlangan)")
-            try:
-                await bot.send_message(user_id, f"❌ Siz ulagan bot ({b_name}) talablarga mos kelmagani uchun rad etildi.")
-            except Exception:
-                pass
-
-async def check_subscriptions():
-    while True:
-        now = datetime.now()
+    if ref_id:
         conn = sqlite3.connect("upshield.db")
         cursor = conn.cursor()
-        cursor.execute("SELECT user_id, prem_expire FROM users WHERE is_integer_prem = 1")
-        rows = cursor.fetchall()
-        for uid, expire_str in rows:
-            if expire_str:
-                expire_dt = datetime.strptime(expire_str, "%Y-%m-%d %H:%M:%S")
-                if now > expire_dt:
-                    cursor.execute("UPDATE users SET is_integer_prem = 0, prem_expire = NULL WHERE user_id = ?", (uid,))
-                    conn.commit()
-                    try:
-                        await bot.send_message(uid, "⚠️ Hurmatli foydalanuvchi, VIP Premium obunangiz vaqti tugadi.")
-                    except Exception:
-                        pass
+        cursor.execute("SELECT referrals FROM users WHERE user_id = ?", (ref_id,))
+        r = cursor.fetchone()
+        if r:
+            new_refs = r[0] + 1
+            cursor.execute("UPDATE users SET referrals = ? WHERE user_id = ?", (new_refs, ref_id))
+            conn.commit()
+            if new_refs >= 5:
+                cursor.execute("UPDATE users SET is_integer_prem = 1 WHERE user_id = ?", (ref_id,))
+                conn.commit()
+                try:
+                    await bot.send_message(ref_id, "🎉 Tabriklaymiz! 5 ta do'st taklif qilganingiz uchun **1 kunlik VIP Premium** berildi!")
+                except Exception:
+                    pass
         conn.close()
-        await asyncio.sleep(60)
 
-async def keep_bot_alive(user_token: str):
-    u_bot = Bot(token=user_token)
-    while True:
-        try:
-            await u_bot.get_me()
-        except Exception:
-            pass
-        await asyncio.sleep(30)
+    welcome_text = (
+        f"👋 Assalomu alaykum, **{user_name}**!\n\n"
+        f"🛡 **UpShield** botiga xush kelibsiz! Bu bot orqali siz o'z loyihalaringiz va shaxsiy xavfsizligingizni to'liq nazorat qilishingiz mumkin.\n\n"
+        f"🚀 **Botimizdagi asosiy imkoniyatlar:**\n"
+        f"• 🌐 **Sayt Monitoringi:** Saytingiz ishlab turganini va SSL sertifikatini kuzatish.\n"
+        f"• 🤖 **24/7 Bot Monitoring:** Telegram botingiz o'chib qolmasligini ta'minlash.\n"
+        f"• 🕵️‍♂️ **OSINT Razvedka:** Telegram profil, IP manzil, domen va emaillarni tekshirish.\n"
+        f"• 📦 **APK Virus Tahlili:** Android ilovalarini xavfsizlikka tekshirish.\n"
+        f"• 🔍 **Phishing Qidiruv:** Firibgarlik havolalarini aniqlash.\n\n"
+        f"Quyidagi menyu orqali kerakli bo'limni tanlang:"
+    )
+    await message.answer(welcome_text, reply_markup=get_main_menu())
 
-@dp.message(F.text == "🤖 Bot Qo'shish (24/7)")
-async def ask_for_bot_token(message: types.Message):
+@dp.message(F.text == "💎 Premium")
+async def premium_info_cmd(message: types.Message):
     user_id = message.from_user.id
-    if not db_use_action(user_id):
-        await message.answer("❌ Bepul urinishlaringiz tugadi! Cheksiz foydalanish uchun VIP Premium oling:", reply_markup=get_premium_menu())
-        return
-
-    db_update_user_field(user_id, "selected_plan", "expecting:bot_token")
-    await message.answer("🤖 Botingiz 24/7 rejimida ishlashi uchun @BotFather'dan olgan **Bot Tokeningizni** yuboring:\n*(Eslatma: Bot admin tekshiruvidan keyin ishga tushadi)*")
-
-@dp.message(F.text == "🌐 Sayt Qo'shish & Monitoring")
-async def add_url_prompt(message: types.Message):
-    user_id = message.from_user.id
-    if not db_use_action(user_id):
-        await message.answer("❌ Bepul urinishlaringiz tugadi! Cheksiz foydalanish uchun VIP Premium oling:", reply_markup=get_premium_menu())
-        return
-
-    db_update_user_field(user_id, "selected_plan", "expecting:site_url")
-    await message.answer("🌐 Saytingizni kuzatish uchun **URL manzilini** yuboring (Masalan: `https://example.com`):\n*(Eslatma: Sayt admin tasdig'idan keyin qo'shiladi)*")
+    user_row = db_get_user(user_id)
+    is_prem = user_row[2] == 1 if user_row else False
+    
+    text = (
+        f"💎 **Tariflar va Imkoniyatlar taqqoslashi:**\n\n"
+        f"🟢 **Oddiy (Bepul) tarif:**\n"
+        f"• Jami 6 ta bepul urinish beriladi.\n"
+        f"• Sayt va bot qo'shish cheklangan.\n"
+        f"• Standart tezlik va imkoniyatlar.\n\n"
+        f"💎 **VIP Premium tarif:**\n"
+        f"• Cheksiz urinishlar va so'rovlar! 🚀\n"
+        f"• Saytlar va botlarni 24/7 uzluksiz monitoring qilish.\n"
+        f"• Barcha OSINT va xavfsizlik vositalaridan cheksiz foydalanish.\n"
+        f"• Prioritet (birinchi navbatda) yordam va qo'llab-quvvatlash.\n\n"
+        f"Sizning hozirgi statusingiz: {'**VIP Premium 💎**' if is_prem else '**Bepul tarif**'}\n\n"
+        f"Sotib olish uchun quyidagi tugmalardan birini tanlang:"
+    )
+    await message.answer(text, reply_markup=get_premium_menu())
+    @dp.callback_query(F.data.startswith("buy_prem_"))
+async def buy_premium_callback(callback: types.CallbackQuery):
+    await callback.answer()
+    plan_type = callback.data
+    price = "15,000 so'm" if plan_type == "buy_prem_1" else "45,000 so'm"
+    plan_name = "1 Oylik VIP Premium" if plan_type == "buy_prem_1" else "Umrbod VIP Premium"
+    
+    text = (
+        f"💳 **{plan_name} uchun to'lov**\n\n"
+        f"💰 Narxi: **{price}**\n\n"
+        f"To'lovni amalga oshirish uchun quyidagi rasmiy ilovalardan foydalaning:\n"
+        f"• **Click**\n"
+        f"• **Payme**\n\n"
+        f"📥 Karta raqam: `8600 0000 0000 0000` (Humo/UzCard)\n"
+        f"👤 Karta egasi: UpShield Admin\n\n"
+        f"⚠️ **Diqqat!** To'lovni amalga oshirgach, chek (skrinshot) rasmini **💬 Admin bilan Aloqa** bo'limi orqali yuboring. Admin tekshirib darhol Premium statusini yoqib beradi!"
+    )
+    await callback.message.answer(text)
 
 @dp.message(F.text == "🌐 Web Panel (Mini App)")
 async def web_panel_cmd(message: types.Message):
@@ -520,7 +331,6 @@ async def handle_text_messages(message: types.Message):
     user_row = db_get_user(user_id)
     plan_data = user_row[7] if user_row and user_row[7] else ""
 
-    # ADMINNING FOYDALANUVCHIGA JAVOB YOZISHI (REPLY ORQALI)
     if user_id == ADMIN_ID and message.reply_to_message:
         replied_msg = message.reply_to_message.text or message.reply_to_message.caption
         if replied_msg and "ID:" in replied_msg:
@@ -640,7 +450,6 @@ async def handle_text_messages(message: types.Message):
         await message.answer(f"🕵️‍♂️ **Phishing Tahlili ({url}):**\n• SSL sertifikat va domen yoshi tekshirildi.\n• Firibgarlik alomatlari topilmadi. Sayt xavfsiz ko'rinishda ✅")
         return
 
-    # Asosiy menyu matnlari
     text = message.text
     if text == "📊 Saytlarim & Statistika":
         sites = db_get_user_sites(user_id)
@@ -710,11 +519,10 @@ async def handle_text_messages(message: types.Message):
             await message.answer("⚙️ Sozlamalar: O'chiriladigan ob'ektlar yo'q.")
         else:
             builder.adjust(1)
-            builder.button(text="🗑 Hammasini tozalash", callback_data="del_all") # Qo'shimcha tugma
             await message.answer("⚙️ O'chirish uchun ob'ektni tanlang:", reply_markup=builder.as_markup())
 
     elif text == "💎 Premium":
-        await message.answer("💎 **VIP Premium tariflari va imkoniyatlari:**", reply_markup=get_premium_menu())
+        await premium_info_cmd(message)
 
 @dp.callback_query(F.data.startswith("osint_"))
 async def osint_menu_choice(callback: types.CallbackQuery):
@@ -828,7 +636,6 @@ async def web_server():
     await site.start()
 
 async def main():
-    asyncio.create_task(check_subscriptions())
     await web_server()
     await dp.start_polling(bot)
 
