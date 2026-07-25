@@ -207,8 +207,9 @@ def get_osint_menu():
 
 def get_premium_menu():
     builder = InlineKeyboardBuilder()
-    builder.button(text="💎 1 Oylik VIP - 15,000 so'm", callback_data="buy_prem_1")
-    builder.button(text="👑 Umrbod VIP - 45,000 so'm", callback_data="buy_prem_lifetime")
+    builder.button(text="⚡ Haftalik VIP - 10,000 so'm", callback_data="buy_prem_week")
+    builder.button(text="💎 Oylik VIP - 25,000 so'm", callback_data="buy_prem_month")
+    builder.button(text="👑 Cheksiz (Lifetime) VIP - 70,000 so'm", callback_data="buy_prem_lifetime")
     builder.adjust(1)
     return builder.as_markup()
 
@@ -243,7 +244,7 @@ async def cmd_start(message: types.Message):
                 cursor.execute("UPDATE users SET is_integer_prem = 1 WHERE user_id = ?", (ref_id,))
                 conn.commit()
                 try:
-                    await bot.send_message(ref_id, "🎉 Tabriklaymiz! 5 ta do'st taklif qilganingiz uchun **1 kunlik VIP Premium** berildi!")
+                    await bot.send_message(ref_id, "🎉 Tabriklaymiz! 5 ta do'st taklif qilganingiz uchun **VIP Premium** berildi!")
                 except Exception:
                     pass
         conn.close()
@@ -273,7 +274,8 @@ async def premium_info_cmd(message: types.Message):
         f"• Jami 6 ta bepul urinish beriladi.\n"
         f"• Sayt va bot qo'shish cheklangan.\n"
         f"• Standart tezlik va imkoniyatlar.\n\n"
-        f"💎 **VIP Premium tarif:**\n"
+        f"💎 **VIP Premium tariflari:**\n"
+        f"• **Haftalik / Oylik / Cheksiz** variantlar mavjud.\n"
         f"• Cheksiz urinishlar va so'rovlar! 🚀\n"
         f"• Saytlar va botlarni 24/7 uzluksiz monitoring qilish.\n"
         f"• Barcha OSINT va xavfsizlik vositalaridan cheksiz foydalanish.\n"
@@ -286,8 +288,16 @@ async def premium_info_cmd(message: types.Message):
 async def buy_premium_callback(callback: types.CallbackQuery):
     await callback.answer()
     plan_type = callback.data
-    price = "15,000 so'm" if plan_type == "buy_prem_1" else "45,000 so'm"
-    plan_name = "1 Oylik VIP Premium" if plan_type == "buy_prem_1" else "Umrbod VIP Premium"
+    
+    if plan_type == "buy_prem_week":
+        plan_name = "Haftalik VIP Premium"
+        price = "10,000 so'm"
+    elif plan_type == "buy_prem_month":
+        plan_name = "Oylik VIP Premium"
+        price = "25,000 so'm"
+    else:
+        plan_name = "Cheksiz (Lifetime) VIP Premium"
+        price = "70,000 so'm"
     
     text = (
         f"💳 **{plan_name} uchun to'lov**\n\n"
@@ -483,7 +493,7 @@ async def handle_text_messages(message: types.Message):
         count = user_row[4]
         await message.answer(
             f"👥 **Referral Tizimi:**\n\n"
-            f"Do'stlaringizni taklif qiling va 5 taga yetganda **1 kunlik VIP Premium** oling!\n\n"
+            f"Do'stlaringizni taklif qiling va 5 taga yetganda **VIP Premium** oling!\n\n"
             f"📊 Taklif qilinganlar: {count} / 5 ta\n\n"
             f"🔗 Sizning havolangiz:\n`{ref_link}`"
         )
@@ -641,3 +651,4 @@ async def main():
 
 if __name__ == "__main__":
     asyncio.run(main())
+    
