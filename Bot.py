@@ -2,9 +2,9 @@ import asyncio
 import logging
 import os
 import sqlite3
-from datetime import datetime
+from datetime import datetime, timedelta
 from aiogram import Bot, Dispatcher, types, F
-from aiogram.filters import CommandStart, Command
+from aiogram.filters import CommandStart
 from aiogram.utils.keyboard import InlineKeyboardBuilder, ReplyKeyboardBuilder
 from aiohttp import web
 
@@ -89,23 +89,64 @@ def db_update_user_field(user_id, field, value):
     conn.commit()
     conn.close()
 
+def db_grant_premium_days(user_id, days):
+    conn = sqlite3.connect("upshield.db")
+    cursor = conn.cursor()
+    cursor.execute("SELECT prem_expire, is_integer_prem FROM users WHERE user_id = ?", (user_id,))
+    row = cursor.fetchone()
+    
+    now = datetime.now()
+    expire_time = now
+    
+    if row and row[0]:
+        try:
+            old_expire = datetime.strptime(row[0], "%Y-%m-%d %H:%M:%S")
+            if old_expire > now:
+                expire_time = old_expire
+        except ValueError:
+            pass
+            
+    new_expire = expire_time + timedelta(days=days)
+    cursor.execute("UPDATE users SET is_integer_prem = 1, prem_expire = ? WHERE user_id = ?", (new_expire.strftime("%Y-%m-%d %H:%M:%S"), user_id))
+    conn.commit()
+    conn.close()
+
 def db_use_action(user_id):
     conn = sqlite3.connect("upshield.db")
     cursor = conn.cursor()
-    cursor.execute("SELECT is_integer_prem, actions_left FROM users WHERE user_id = ?", (user_id,))
+    cursor.execute("SELECT is_integer_prem, prem_expire, actions_left FROM users WHERE user_id = ?", (user_id,))
     row = cursor.fetchone()
     if not row:
         conn.close()
         return False
-    is_prem, actions_left = row
-    if is_prem == 1:
+    
+    is_prem, prem_expire, actions_left = row
+    
+    # Premium muddatini tekshirish
+    if is_prem == 1 and prem_expire:
+        try:
+            exp_date = datetime.strptime(prem_expire, "%Y-%m-%d %H:%M:%S")
+            if datetime.now() > exp_date:
+                # Muddat tugagan bo'lsa, premiumni o'chiramiz
+                cursor.execute("UPDATE users SET is_integer_prem = 0, prem_expire = NULL WHERE user_id = ?", (user_id,))
+                conn.commit()
+                is_prem = 0
+            else:
+                conn.close()
+                return True
+        except ValueError:
+            pass
+    elif is_prem == 1 and not prem_expire:
+        # Cheksiz (Lifetime) premiumlar uchun
         conn.close()
         return True
+
     if actions_left > 0:
         cursor.execute("UPDATE users SET actions_left = actions_left - 1 WHERE user_id = ?", (user_id,))
         conn.commit()
         conn.close()
         return True
+    
     conn.close()
     return False
 
@@ -163,7 +204,7 @@ def get_main_menu():
     kb.button(text="📊 Saytlarim & Statistika")
     kb.button(text="🛡 Xavfsizlik Markazi")
     kb.button(text="🕵️‍♂️ OSINT Markazi")
-    kb.button(text="👥 Referrals (5 ta = Premium)")
+    kb.button(text="👥 Referrals (5 ta = 1 kunlik VIP)")
     kb.button(text="🔔 Xabarnomalar")
     kb.button(text="🌐 Web Panel (Mini App)")
     kb.button(text="💬 Admin bilan Aloqa")
@@ -207,6 +248,7 @@ def get_osint_menu():
 
 def get_premium_menu():
     builder = InlineKeyboardBuilder()
+    builder.button(text="⚡ 1 Kunlik VIP - 3,000 so'm", callback_data="buy_prem_day")
     builder.button(text="⚡ Haftalik VIP - 10,000 so'm", callback_data="buy_prem_week")
     builder.button(text="💎 Oylik VIP - 25,000 so'm", callback_data="buy_prem_month")
     builder.button(text="👑 Cheksiz (Lifetime) VIP - 70,000 so'm", callback_data="buy_prem_lifetime")
@@ -240,14 +282,15 @@ async def cmd_start(message: types.Message):
             new_refs = r[0] + 1
             cursor.execute("UPDATE users SET referrals = ? WHERE user_id = ?", (new_refs, ref_id))
             conn.commit()
-            if new_refs >= 5:
-                cursor.execute("UPDATE users SET is_integer_prem = 1 WHERE user_id = ?", (ref_id,))
-                conn.commit()
+            if new_refs % 5 == 0:  # Har 5 taga yetganda 1 kunlik beramiz
+                conn.close()
+                db_grant_premium_days(ref_id, 1)
                 try:
-                    await bot.send_message(ref_id, "🎉 Tabriklaymiz! 5 ta do'st taklif qilganingiz uchun **VIP Premium** berildi!")
+                    await bot.send_message(ref_id, "🎉 Tabriklaymiz! 5 ta do'st taklif qilganingiz uchun sizga **1 kunlik VIP Premium** taqdim etildi!")
                 except Exception:
                     pass
-        conn.close()
+            else:
+                conn.close()
 
     welcome_text = (
         f"👋 Assalomu alaykum, **{user_name}**!\n\n"
@@ -267,29 +310,38 @@ async def premium_info_cmd(message: types.Message):
     user_id = message.from_user.id
     user_row = db_get_user(user_id)
     is_prem = user_row[2] == 1 if user_row else False
+    expire_date = user_row[3] if user_row else None
     
+    status_text = "**Bepul tarif**"
+    if is_prem:
+        if expire_date:
+            status_text = f"**VIP Premium 💎** (Muddati: {expire_date})"
+        else:
+            status_text = "**Cheksiz VIP Premium 👑**"
+
     text = (
-        f"💎 **Tariflar va Imkoniyatlar taqqoslashi:**\n\n"
+        f"💎 **Tariflar va Imkoniyatlar:**\n\n"
         f"🟢 **Oddiy (Bepul) tarif:**\n"
-        f"• Jami 6 ta bepul urinish beriladi.\n"
-        f"• Sayt va bot qo'shish cheklangan.\n"
-        f"• Standart tezlik va imkoniyatlar.\n\n"
+        f"• Jami 6 ta bepul urinish beriladi.\n\n"
         f"💎 **VIP Premium tariflari:**\n"
-        f"• **Haftalik / Oylik / Cheksiz** variantlar mavjud.\n"
-        f"• Cheksiz urinishlar va so'rovlar! 🚀\n"
-        f"• Saytlar va botlarni 24/7 uzluksiz monitoring qilish.\n"
-        f"• Barcha OSINT va xavfsizlik vositalaridan cheksiz foydalanish.\n"
-        f"• Prioritet (birinchi navbatda) yordam va qo'llab-quvvatlash.\n\n"
-        f"Sizning hozirgi statusingiz: {'**VIP Premium 💎**' if is_prem else '**Bepul tarif**'}\n\n"
+        f"• **1 Kunlik VIP** - 3,000 so'm ⚡\n"
+        f"• **Haftalik VIP** - 10,000 so'm\n"
+        f"• **Oylik VIP** - 25,000 so'm\n"
+        f"• **Cheksiz (Lifetime) VIP** - 70,000 so'm\n\n"
+        f"Sizning hozirgi statusingiz: {status_text}\n\n"
         f"Sotib olish uchun quyidagi tugmalardan birini tanlang:"
     )
     await message.answer(text, reply_markup=get_premium_menu())
-    @dp.callback_query(F.data.startswith("buy_prem_"))
+
+@dp.callback_query(F.data.startswith("buy_prem_"))
 async def buy_premium_callback(callback: types.CallbackQuery):
     await callback.answer()
     plan_type = callback.data
     
-    if plan_type == "buy_prem_week":
+    if plan_type == "buy_prem_day":
+        plan_name = "1 Kunlik VIP Premium"
+        price = "3,000 so'm"
+    elif plan_type == "buy_prem_week":
         plan_name = "Haftalik VIP Premium"
         price = "10,000 so'm"
     elif plan_type == "buy_prem_month":
@@ -467,9 +519,17 @@ async def handle_text_messages(message: types.Message):
         user_data = db_get_user(user_id)
         actions_left = user_data[8] if user_data and user_data[8] is not None else 6
         is_prem = user_data[2] == 1 if user_data else False
+        expire_date = user_data[3] if user_data else None
         
+        status_str = f"Bepul (Qolgan urinishlar: {actions_left} ta)"
+        if is_prem:
+            if expire_date:
+                status_str = f"VIP Premium 💎 (Tugash vaqti: {expire_date})"
+            else:
+                status_str = "Cheksiz VIP Premium 👑"
+
         res = f"📊 **Sizning Ma'lumotlaringiz:**\n"
-        res += f"• Status: {'VIP Premium 💎'.strip() if is_prem else f'Bepul (Qolgan urinishlar: {actions_left} ta)'}\n\n"
+        res += f"• Status: {status_str}\n\n"
         
         if not sites and not bots:
             res += "Hozircha qo'shilgan saytlar yoki botlar yo'q."
@@ -488,13 +548,13 @@ async def handle_text_messages(message: types.Message):
     elif text == "🕵️‍♂️ OSINT Markazi":
         await message.answer("🕵️‍♂️ **OSINT Razvedka Markazi:**", reply_markup=get_osint_menu())
 
-    elif text == "👥 Referrals (5 ta = Premium)":
+    elif text == "👥 Referrals (5 ta = 1 kunlik VIP)":
         ref_link = f"https://t.me/{BOT_USERNAME[1:]}?start=ref_{user_id}"
         count = user_row[4]
         await message.answer(
             f"👥 **Referral Tizimi:**\n\n"
-            f"Do'stlaringizni taklif qiling va 5 taga yetganda **VIP Premium** oling!\n\n"
-            f"📊 Taklif qilinganlar: {count} / 5 ta\n\n"
+            f"Do'stlaringizni taklif qiling va har 5 taga yetganda **1 kunlik VIP Premium** oling!\n\n"
+            f"📊 Taklif qilinganlar: {count} ta\n\n"
             f"🔗 Sizning havolangiz:\n`{ref_link}`"
         )
 
@@ -651,4 +711,3 @@ async def main():
 
 if __name__ == "__main__":
     asyncio.run(main())
-    
