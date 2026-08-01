@@ -7,3 +7,4 @@ numpy>=1.26.0
 fpdf2>=2.7.0
 APScheduler>=3.10.0
 psycopg2-binary>=2.9.9
+cryptography>=42.0.0
